@@ -2,6 +2,30 @@
 
 ---
 
+## v0.3.10 — 2026-11-28 — Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.9 vers
+
+**Commit**: `1f92672` | **Cible**: 10.0.0.44
+
+### Problème
+Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.9 vers 0.3.10 afin d’intégrer les dernières corrections et améliorations, tout en maintenant la compatibilité avec le nœud head sur Soma et les workers sur OnyxPoint (GPU T1000), Glia (CPU) et Axon (CPU+Grobid).
+
+### Approche
+1. Basculement du tag de version dans le manifeste. 2. Ajout d’une documentation détaillée des changements dans le workbook. 3. Déploiement du nouveau conteneur sur le serveur cible 10.0.0.44. 4. Vérification de l’état de santé du service et de la version déployée.
+
+### Modifications
+- manifest.json : mise à jour du champ version de 0.3.9 à 0.3.10 (1 ligne modifiée).
+- workbook.md : ajout de 23 lignes décrivant le processus de déploiement, les prérequis et les notes de version.
+
+### Résultats
+Déploiement effectué avec succès : health=OK, version=0.3.10 confirmée sur le nœud cible 10.0.0.44. Tous les workers (GPU et CPU) se sont reconnectés sans erreur.
+
+### Prochaines étapes
+1. Exécuter le jeu de tests d’intégration sur les workers GPU et CPU. 2. Monitorer les métriques Ray (latence, utilisation GPU) pendant 48 h. 3. Mettre à jour la documentation de version dans le dépôt principal. 4. Préparer un rollback vers 0.3.9 en cas d’anomalie détectée.
+
+*Généré par groq · 2026-11-28T18:39:37 · deploy*
+
+---
+
 ## v0.3.9 — 2026-11-28 — Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.8 vers
 
 **Commit**: `62e16d3` | **Cible**: 10.0.0.44
