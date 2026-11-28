@@ -1,0 +1,29 @@
+# Cahier de travail — ml-compute
+
+---
+
+## v0.3.6 — 2026-11-14 — Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.5 vers
+
+**Commit**: `cd1e141` | **Cible**: 10.0.0.44
+
+### Problème
+Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.5 vers 0.3.6 afin d'intégrer de nouvelles fonctionnalités de gestion GPU et d'améliorer les routes de jobs, tout en maintenant la compatibilité avec le head node (Soma) et les workers (OnyxPoint, Glia, Axon).
+
+### Approche
+Création d'un commit de version (cd1e141) contenant les modifications nécessaires : ajout de nouvelles méthodes d'allocation GPU, mise à jour des workers de la file d'attente, extension des routes API pour les jobs, et enrichissement du service de jobs. Validation du déploiement via les checks de santé et de version.
+
+### Modifications
+- manifest.json : mise à jour du numéro de version vers 0.3.6.
+- src/modules/gpu_allocator/allocator.py : implémentation de la logique d'allocation GPU améliorée (+20 lignes, réduction de 2 lignes).
+- src/modules/gpu_allocator/queue_worker.py : ajustement du traitement asynchrone de la file d'attente (+6 lignes, -3 lignes).
+- src/modules/gpu_allocator/routes.py : ajout de nouvelles routes d'état et de contrôle (+4 lignes).
+- src/modules/jobs/routes.py : extension des endpoints pour la création et le suivi des jobs (+17 lignes).
+- src/modules/jobs/service.py : refactorisation majeure du service de jobs, ajout de la prise en charge des tâches GPU et CPU, amélioration du logging et de la gestion des erreurs (+37 lignes).
+
+### Résultats
+Déploiement effectué avec succès : les contrôles de santé (health=OK) et de version (version=OK) sont passés. Le système Ray fonctionne sur le head node Soma et les workers GPU/CPU sont capables de recevoir les nouvelles requêtes d'allocation et de job.
+
+### Prochaines étapes
+1. Exécuter le jeu de tests d'intégration sur les workers GPU (OnyxPoint) et CPU (Glia, Axon) pour valider la stabilité de l'allocation. 2. Monitorer les métriques d'utilisation GPU pendant les premiers cycles de training. 3. Mettre à jour la documentation API avec les nouvelles routes et paramètres. 4. Planifier une revue de code pour valider les changements de service/jobs. 5. Préparer le rollback éventuel en conservant le manifest précédent.
+
+*Généré par groq · 2026-11-14T19:27:50 · deploy*

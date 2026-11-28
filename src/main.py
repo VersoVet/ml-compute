@@ -33,6 +33,8 @@ from src.modules.jobs import routes as jobs_routes
 from src.modules.models import routes as models_routes
 from src.modules.nodes import routes as nodes_routes
 from src.modules.serve import routes as serve_routes
+from src.modules.synth_monitor import routes as synth_routes
+from src.modules.synth_monitor.service import start_monitor, stop_monitor
 
 logger = logging.getLogger("ml-compute")
 
@@ -116,6 +118,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"GPU allocator init failed (jobs will bypass allocator): {e}")
 
+    # Synth monitor (background snapshot loop)
+    try:
+        await start_monitor()
+        logger.info("Synth monitor started")
+    except Exception as e:
+        logger.debug(f"Synth monitor init (optional): {e}")
+
     # Initialize OnyxClient (optional - non-blocking)
     try:
         onyx = OnyxClient(skill_name="ml-compute")
@@ -131,6 +140,7 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    await stop_monitor()
     await stop_worker()
     await gpu_db.close_pool()
 
@@ -160,6 +170,7 @@ app.include_router(models_routes.router, prefix="/api/models", tags=["models"])
 app.include_router(compute_routes.router, prefix="/api", tags=["compute"])
 app.include_router(gpu_routes.router, prefix="/api/gpu", tags=["gpu"])
 app.include_router(allocator_routes.router, prefix="/api/gpu-allocator", tags=["gpu-allocator"])
+app.include_router(synth_routes.router, prefix="/api/synth", tags=["synth"])
 
 
 @app.get("/health", response_model=HealthResponse, tags=["status"])

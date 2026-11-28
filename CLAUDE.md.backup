@@ -204,15 +204,15 @@ def deploy(skill_name: str, target: str) -> bool:
 - `strategy: active` sans entries
 - `data_type` invalide
 - `paths` manquant pour les types fichiers
+- Format v2 : `level` manquant ou invalide (doit être 1, 2 ou 3)
 
 ✅ **Comment créer `backup.json`** :
 
-**Étape 1** — Consulter onyx-recovery pour connaître les types et criticités :
+**Étape 1** — Consulter onyx-recovery pour connaître les types supportés :
 ```bash
 curl -s http://10.0.0.44:8083/api/backup-targets | jq .
 ```
-Recovery retourne les `data_types` disponibles (avec les champs requis par type),
-les niveaux de `criticality`, et des exemples de backup.json.
+Recovery retourne les `data_types` disponibles (avec les champs requis par type).
 **Ne jamais coder les types en dur** — toujours consulter cet endpoint.
 
 **Étape 2** — Auditer le skill pour identifier les données persistantes :
@@ -220,35 +220,36 @@ les niveaux de `criticality`, et des exemples de backup.json.
 - Fichiers de configuration (`config/`)
 - Fichiers générés (uploads, exports, rapports)
 - Volumes Docker
-- Collections Qdrant (snapshots API)
+- Collections pgvector (base vectorielle)
 - Si aucune donnée persistante → `strategy: "none"`
 
-**Étape 3** — Choisir le niveau de criticité pour chaque donnée :
-| Niveau | Copies | Offsite | Quand l'utiliser |
-|--------|--------|---------|------------------|
-| `critical` | 3 (NAS + Dropbox) | oui | Données irremplaçables (BDD métier, images médicales) |
-| `high` | 3 (NAS + Dropbox) | oui | Perte grave (BDD applicatives, configs critiques) |
-| `medium` | 2 (NAS) | non | Reconstructible mais coûteux (SQLite, fichiers générés) |
-| `low` | 1 (NAS hebdo) | non | Facilement reconstructible (cache, logs) |
+**Étape 3** — Choisir le **niveau de backup** pour chaque donnée :
 
-**Étape 4** — Rédiger `backup.json` avec une entry par donnée à sauvegarder.
-Chaque entry doit avoir une `description` explicite (utilisée dans le guide de restauration).
+| Niveau | Nom | Fréquence | Rétention | Offsite | Copies | Quand l'utiliser |
+|--------|-----|-----------|-----------|---------|--------|------------------|
+| **1** | Critical | Toutes les 6h | 30j + 12sem + 12mois | Oui (Dropbox) | 3 | Données irremplaçables (BDD métier, images médicales) |
+| **2** | Standard | Quotidien | 7j + 4sem + 6mois | Oui (Dropbox) | 2 | Perte grave (BDD applicatives, pgvector, fichiers importants) |
+| **3** | Light | Hebdomadaire | 4sem + 3mois | Non | 1 | Reconstructible (config, SQLite, cache, logs) |
+
+**Étape 4** — Rédiger `backup.json` (format v2) avec une entry par donnée.
+Chaque entry doit avoir une `description` explicite et un `level` (1, 2 ou 3).
 
 ✅ **Skill mono-cible avec données** :
 ```json
 {
+  "version": 2,
   "strategy": "active",
   "entries": [
     {
       "data_type": "config_files",
       "paths": ["/opt/onyx/skills/ml-compute/config/"],
-      "criticality": "medium",
+      "level": 3,
       "description": "Configuration du skill (connexions, paramètres)"
     },
     {
       "data_type": "sqlite",
       "paths": ["/opt/onyx/skills/ml-compute/data/app.db"],
-      "criticality": "medium",
+      "level": 3,
       "description": "Base SQLite principale"
     }
   ]
@@ -258,6 +259,7 @@ Chaque entry doit avoir une `description` explicite (utilisée dans le guide de 
 ✅ **Skill sans données persistantes** :
 ```json
 {
+  "version": 2,
   "strategy": "none",
   "reason": "Service stateless, pas de données persistantes"
 }
@@ -268,19 +270,21 @@ la sauvegarde à sa machine. Au déploiement, Forge ne registre que les entries
 qui correspondent à la cible en cours. Les descriptions doivent identifier la machine :
 ```json
 {
+  "version": 2,
   "strategy": "active",
   "entries": [
     {
-      "data_type": "qdrant",
-      "target_host": "10.0.0.44",
-      "criticality": "high",
-      "description": "Collections Qdrant OnyxSoma — 12 collections RAG"
+      "data_type": "postgresql",
+      "target_host": "10.0.0.8",
+      "level": 2,
+      "description": "Base pgvector OnyxNAS — collections vectorielles RAG"
     },
     {
-      "data_type": "qdrant",
+      "data_type": "config_files",
       "target_host": "10.0.0.59",
-      "criticality": "high",
-      "description": "Collections Qdrant OnyxSynapse — bones recognition"
+      "level": 3,
+      "paths": ["/opt/onyx/skills/mon-skill/config/"],
+      "description": "Configuration OnyxSynapse"
     }
   ]
 }
@@ -329,9 +333,6 @@ ml-compute/
 │       └── {module_b}/
 │           └── ...
 │
-├── biblio/                 # Bibliographie scientifique (optionnel)
-│   ├── INDEX.md            # Index des articles
-│   └── fiches/             # Fiches de lecture par article
 │
 └── tests/                  # Tests d'intégration
     └── test_integration.py
@@ -812,6 +813,280 @@ API_KEY = await get_secret("api_key")
 
 ---
 
+## Skills Cloud (exposés via apps.verso-vet.com)
+
+Les skills avec une section `cloud` dans le manifest sont exposés aux utilisateurs finaux via Onyx Hub.
+Ils DOIVENT utiliser le SDK pour l'authentification et l'isolation des données.
+
+### Middleware Auth (OBLIGATOIRE pour les skills cloud)
+
+```python
+from onyx_sdk.fastapi import OnyxAuthMiddleware, OnyxUser, get_current_user
+
+# Dans main.py — ajouter le middleware
+app.add_middleware(OnyxAuthMiddleware)
+
+# Dans les routes — utiliser la dependency injection
+from fastapi import Depends
+
+@app.get("/api/data")
+async def get_data(user: OnyxUser = Depends(get_current_user)):
+    # user.username, user.email, user.groups, user.is_authenticated
+    return {"owner": user.username}
+```
+
+**NE PAS** coder son propre middleware auth. Le SDK lit les headers `X-Onyx-User/Email/Groups` injectés par le proxy cloud.
+
+### Workspace utilisateur (OBLIGATOIRE pour les skills cloud)
+
+```python
+from onyx_sdk.workspace import OnyxWorkspace
+from onyx_sdk.fastapi import get_workspace
+from onyx_sdk.workspace import UserWorkspace
+
+# Dans le lifespan
+workspace_mgr = OnyxWorkspace(skill_name="mon-skill")
+# Base path: env ONYX_WORKSPACES_DIR (défaut /mnt/nas-shared/workspaces)
+
+# Dans les routes
+@app.post("/api/documents")
+async def create(ws: UserWorkspace = Depends(get_workspace)):
+    docs_dir = ws.data_path("documents")  # Crée /mnt/nas-shared/workspaces/mon-skill/username/documents/
+    ws.write_json("config.json", {"theme": "dark"})
+    files = ws.list_files("documents/*.json")
+```
+
+### Règles skills cloud
+
+1. **OBLIGATOIRE** : `app.add_middleware(OnyxAuthMiddleware)` dans main.py
+2. **OBLIGATOIRE** : Utiliser `OnyxWorkspace` pour stocker les données utilisateur (pas le répertoire local du skill)
+3. **OBLIGATOIRE** : Chemins relatifs dans HTML/JS (pas `/static/`, `/api/` absolus) — le proxy réécrit les URLs
+4. **INTERDIT** : Stocker des données utilisateur dans le répertoire du skill (`data/`, `uploads/`)
+5. **INTERDIT** : Accéder aux données d'un autre utilisateur (le SDK garantit l'isolation)
+
+### Section cloud dans manifest.json
+
+```json
+{
+  "cloud": {
+    "display_name": "Mon Skill",
+    "description": "Description pour le portail",
+    "icon": "link",
+    "color": "#00d4aa",
+    "category": "skill",
+    "public_path": "/app/mon-skill",
+    "allowed_groups": ["team"],
+    "rate_limit": "60r/m",
+    "health_path": "/health",
+    "database": "postgresql",
+    "multi_tenant": true,
+    "workspace_enabled": true,
+    "auth_required": true
+  }
+}
+```
+
+| Champ | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| `multi_tenant` | bool | false | Active l'isolation par utilisateur (Phase 26 validation) |
+| `workspace_enabled` | bool | =multi_tenant | Active le workspace fichier NAS par utilisateur |
+| `auth_required` | bool | true | Auth obligatoire (rejette requêtes anonymes) |
+| `database` | string | "sqlite" | Type de base de données (sqlite, postgresql) |
+| `access_level` | string | "user" | Niveau d'accès requis : `admin`, `advanced`, `user` |
+
+### Niveaux d'accès
+
+| Niveau | Groupe Authentik | Qui voit le skill |
+|--------|-----------------|-------------------|
+| `user` | onyx-admins + onyx-advanced + onyx-users | Tous les utilisateurs |
+| `advanced` | onyx-admins + onyx-advanced | Utilisateurs avancés et admins |
+| `admin` | onyx-admins | Administrateurs uniquement |
+
+Au **premier deploy**, le `access_level` du manifest est appliqué (défaut: "user").
+Aux **deploys suivants**, le niveau défini par l'admin dans le dashboard est **préservé** (pas d'override).
+Seul l'administrateur peut modifier le niveau via le dashboard admin (`apps.verso-vet.com/admin`).
+
+Le deploy cloud se fait avec `/forge-cloud-deploy mon-skill` (séparé du deploy standard).
+
+### Isolation Base de Données (skills multi-tenant)
+
+Pattern standard : shared DB + colonne `owner` sur chaque table utilisateur.
+
+```sql
+-- CHAQUE table avec données utilisateur DOIT avoir owner
+CREATE TABLE items (
+    id SERIAL PRIMARY KEY,
+    owner TEXT NOT NULL,        -- username depuis X-Onyx-User
+    title TEXT NOT NULL,
+    data JSONB DEFAULT '{}',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX idx_items_owner ON items(owner);
+```
+
+```python
+# Route — TOUJOURS filtrer par owner
+@app.get("/api/items")
+async def list_items(user: OnyxUser = Depends(get_current_user)):
+    rows = await db.fetch("SELECT * FROM items WHERE owner = $1", user.username)
+    return {"items": rows}
+
+@app.post("/api/items")
+async def create_item(data: ItemCreate, user: OnyxUser = Depends(get_current_user)):
+    await db.execute(
+        "INSERT INTO items (owner, title, data) VALUES ($1, $2, $3)",
+        user.username, data.title, data.data,
+    )
+```
+
+### Exemple complet main.py multi-tenant
+
+```python
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from onyx_sdk.fastapi import OnyxAuthMiddleware, OnyxUser, get_current_user, get_workspace
+from onyx_sdk.workspace import OnyxWorkspace, UserWorkspace
+
+SKILL_NAME = "ml-compute"
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.workspace = OnyxWorkspace(skill_name=SKILL_NAME)
+    yield
+
+app = FastAPI(title=SKILL_NAME, lifespan=lifespan)
+app.add_middleware(OnyxAuthMiddleware, require_auth=True)
+
+@app.get("/api/me")
+async def me(user: OnyxUser = Depends(get_current_user)):
+    return {"username": user.username, "groups": user.groups}
+
+@app.post("/api/documents")
+async def upload(ws: UserWorkspace = Depends(get_workspace)):
+    docs = ws.data_path("documents")
+    # Fichiers stockés dans /mnt/nas-shared/workspaces/{skill}/{username}/documents/
+    return {"path": str(docs)}
+```
+
+### Anti-patterns multi-tenant
+
+| Interdit | Correct |
+|----------|---------|
+| `SELECT * FROM items` (pas de WHERE owner) | `WHERE owner = user.username` |
+| Données dans `data/` ou `uploads/` du skill | `OnyxWorkspace` sur NAS |
+| Cache global `dict[str, ...]` sans clé user | Cache keyed par `(username, key)` |
+| `background_task()` sans contexte user | Passer `username` au task |
+| `app.state.workspace_mgr` | `app.state.workspace` (nom attendu par SDK) |
+
+### Validation Phase 26 (Cloud Tenant)
+
+Quand `cloud` est présent dans manifest.json, la Phase 26 vérifie automatiquement :
+
+| Check | Type | Condition |
+|-------|------|-----------|
+| Import `OnyxAuthMiddleware` | **error** | Toujours (skill cloud) |
+| Appel `add_middleware()` | **error** | Toujours (skill cloud) |
+| Usage `get_current_user` ou `get_workspace` | warning | Si `multi_tenant: true` |
+| Import `OnyxWorkspace` | warning | Si `workspace_enabled: true` |
+| Pattern `owner` dans le code | warning | Si `database: postgresql` + `multi_tenant: true` |
+
+---
+
+## Verso UI SDK (OBLIGATOIRE pour les dashboards)
+
+Tous les skills avec un dashboard HTML **DOIVENT** utiliser le Verso UI SDK pour garantir l'uniformité graphique. Le SDK fournit les design tokens Verso, les composants CSS et le header authentifié.
+
+### Installation
+
+Le package `verso-ui` est pré-installé dans le venv global (`/opt/onyx/venv/`).
+
+### Intégration dans main.py (OBLIGATOIRE)
+
+```python
+from verso_ui import mount_verso_ui
+
+app = FastAPI(title="ml-compute")
+mount_verso_ui(app)  # Monte /static/verso/ avec CSS, JS, fonts, images
+```
+
+### Structure HTML de chaque page dashboard (OBLIGATOIRE)
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ml-compute</title>
+    <link rel="stylesheet" href="/static/verso/verso-ui.css">
+    <script src="/static/verso/verso-ui.js"></script>
+</head>
+<body>
+    <verso-header app-name="ml-compute"></verso-header>
+    <div class="verso-container">
+        <!-- Contenu du dashboard -->
+    </div>
+</body>
+</html>
+```
+
+### Composants CSS disponibles
+
+| Classe | Usage |
+|--------|-------|
+| `verso-container` | Container principal (max 1200px, padding) |
+| `verso-card` | Carte glassmorphism avec glow vert au hover |
+| `verso-grid` | Grille responsive 3 colonnes |
+| `verso-btn`, `verso-btn-primary` | Boutons avec accent vert Verso |
+| `verso-badge-*` | Badges (category, admin, advanced, user) |
+| `verso-table` | Tableau dark mode |
+| `verso-tabs`, `verso-tab` | Onglets |
+| `verso-input`, `verso-select` | Formulaires |
+| `verso-user-card` | Carte info utilisateur |
+
+### Fonctions JavaScript
+
+| Fonction | Usage |
+|----------|-------|
+| `versoToast(msg, ok)` | Notification toast (vert=ok, rouge=erreur) |
+| `versoIcon(name, color)` | Icône Lucide SVG (ex: `versoIcon("cloud", "#75B843")`) |
+| `versoEsc(str)` | Échappement HTML sécurisé |
+
+### Web Component `<verso-header>`
+
+Header unifié avec logo Verso, nom de l'app, infos utilisateur Authentik, badge niveau, lien Admin (admins only), bouton Logout.
+
+```html
+<verso-header app-name="Mon Skill"></verso-header>
+```
+
+### Charte graphique Verso (tokens CSS)
+
+| Token | Valeur | Usage |
+|-------|--------|-------|
+| `--verso-navy` | `#1C2445` | Texte foncé |
+| `--verso-green` | `#75B843` | Accent principal (boutons, liens, glow) |
+| `--verso-teal` | `#1783A7` | Accent secondaire (info) |
+| `--verso-sky` | `#58C1D7` | Highlights |
+| `--font-family` | Barlow | Police officielle Verso |
+
+### Règles UI
+
+1. **OBLIGATOIRE** : `mount_verso_ui(app)` dans main.py
+2. **OBLIGATOIRE** : `<verso-header>` en haut de chaque page dashboard
+3. **OBLIGATOIRE** : `verso-ui.css` + `verso-ui.js` dans chaque page HTML
+4. **INTERDIT** : CSS custom qui redéfinit les couleurs Verso (utiliser les variables)
+5. **INTERDIT** : Autre framework CSS (Bootstrap, Tailwind en direct) — utiliser les classes `verso-*`
+6. **RECOMMANDÉ** : Icônes via Lucide (`versoIcon()` ou `data-lucide`)
+
+### Validation Phase 26
+
+La Phase 26 vérifie automatiquement :
+- Import `mount_verso_ui` ou `verso_ui` dans `src/` → **warning** si absent (skills avec dashboard)
+
+---
+
 ## Workflow Session
 
 ### Au démarrage
@@ -1001,62 +1276,84 @@ Pour les skills avec plusieurs pages déclarées statiquement (sans endpoint /pa
 
 ---
 
-## Bibliographie scientifique (biblio/)
+## Bibliographie scientifique (base vectorielle pgvector)
 
 Chaque skill dispose d'une bibliographie alimentée depuis Zotero (collection `forge/ml-compute`)
 et enrichie par paper-reader (lecture approfondie avec extraction tableaux, formules, algorithmes).
 
-Les données sont stockées en **double** :
-- **`biblio/fiches/*.md`** — fiches markdown lisibles directement (git)
-- **Qdrant collection `forge_biblio_ml-compute`** — recherche sémantique vectorielle (OnyxSoma)
+Les données sont stockées dans **pgvector** (OnyxPlex 10.0.0.8:5432, db: onyx_vectors) :
+- **`paper_paragraphs`** — collection globale, tous les articles analysés (20-50 chunks/article)
+- **`forge_biblio_ml-compute`** — collection par skill pour la recherche ciblée
 
-### Structure
+**NE JAMAIS lire de fichiers `biblio/fiches/*.md` locaux** — seule la base vectorielle fait foi.
 
-```
-biblio/
-    INDEX.md              # Table des articles (titre, auteurs, année)
-    fiches/
-        ABC123.md         # Fiche complète (méthodologie, algorithmes, tableaux, formules)
-        DEF456.md
-```
+### Collection vectorielle
 
-### Collection Qdrant dédiée
-
-Chaque skill a sa propre collection Qdrant : `forge_biblio_ml-compute` (ex: `forge_biblio_cr_engine`).
-Les articles sont découpés en sections vectorisées séparément :
+Chaque skill a sa propre collection pgvector : `forge_biblio_ml-compute` (ex: `forge_biblio_cr_engine`).
+Les articles sont découpés en sections vectorisées (bge-m3, 1024 dimensions) :
 
 | Section | Contenu | Usage |
 |---------|---------|-------|
-| `abstract` | Résumé de l'article | Pertinence rapide |
+| `synthesis` | Synthèse globale | Vue d'ensemble |
 | `methodology` | Méthodes, protocoles, matériel | Comment c'est fait |
 | `results` | Résultats, statistiques | Ce qui a été trouvé |
-| `algorithm` | Pseudo-code, formules, algorithmes | Implémentation |
-| `table` | Tableaux extraits (markdown) | Données structurées |
-| `formula` | Formules LaTeX | Calculs, équations |
-| `synthesis` | Synthèse globale | Vue d'ensemble |
+| `discussion` | Discussion, implications | Interprétation |
+| `abstract` | Résumé de l'article | Pertinence rapide |
 
-### Commandes (utiliser `/forge-biblio`)
+### Pipeline (chaîne de bout en bout)
+
+```
+1. RECHERCHE         Trouver des articles pertinents
+   /forge-biblio sync                    ← sync depuis Zotero existant
+   /biblio-watcher create "nom" "query"  ← recherche automatique récurrente
+        ↓
+2. ZOTERO            Articles importés dans la collection forge/ml-compute
+        ↓
+3. PAPER-READER      Lecture approfondie de chaque PDF (GROBID + LLM)
+        ↓
+4. INDEXATION         pgvector (bge-m3 1024d, recherche hybride BM25+cosine)
+        ↓
+5. EXPLOITATION       /biblio-search "ma requête" → résultats avec score et texte
+```
+
+### Commandes
 
 ```bash
-/forge-biblio sync                     # Sync nouveaux articles depuis Zotero → lecture → vectorisation
-/forge-biblio search "bone algorithm"  # Recherche sémantique dans la collection Qdrant dédiée
-/forge-biblio fiches                   # Liste les fiches disponibles
-/forge-biblio status                   # Statut (articles, fiches, vecteurs Qdrant)
+/biblio-search "bone algorithm"        # Recherche sémantique (résultats directs)
+/forge-biblio status                   # Statut complet (articles, vecteurs, watchers)
+/forge-biblio update                   # Indexe les PDFs non lus via paper-reader
+/forge-biblio sync                     # Sync depuis Zotero → paper-reader → pgvector
+/forge-biblio search "bone algorithm"  # Recherche sémantique (alternative)
 ```
+
+### Vérification du pipeline
+
+Le sync est **asynchrone**. Vérifier avec `/forge-biblio status` :
+
+| Indicateur | Sain | Problème |
+|------------|------|----------|
+| `vector_count` | > 0 | = 0 → relancer `/forge-biblio update` |
+| `item_count` | > 0 | = 0 → collection Zotero vide, lancer `/forge-biblio sync` |
 
 ### RÈGLE OBLIGATOIRE
 
 **AVANT d'implémenter un algorithme, une méthode de calcul ou une technique issue de la littérature** :
-1. Chercher dans la biblio : `/forge-biblio search "description de ce que tu cherches"`
-2. Si un résultat pertinent existe, lire la fiche complète dans `biblio/fiches/{clé}.md`
-3. S'appuyer sur les algorithmes, formules et tableaux extraits pour l'implémentation
+1. Chercher dans la biblio : `/biblio-search "description de ce que tu cherches"`
+2. Analyser les résultats retournés (score de pertinence, section, texte extrait)
+3. S'appuyer sur les méthodes, algorithmes et résultats trouvés
 4. Citer la source dans le code (commentaire avec DOI ou titre de l'article)
+5. Si biblio vide : lancer `/forge-biblio sync` puis `/forge-biblio update`
 
 ### Au démarrage de session
 
-1. Vérifier si `biblio/INDEX.md` existe → le lire pour connaître les articles disponibles
-2. La synchronisation Zotero se lance automatiquement en arrière-plan (nouveaux articles seulement)
-3. Utiliser `/forge-biblio search` tout au long du développement
+1. Exécuter `/forge-biblio status` pour vérifier la santé du pipeline (vecteurs, watchers)
+2. Utiliser `/biblio-search` tout au long du développement
+
+### Ce qu'il ne faut PAS faire
+
+- **NE PAS** lire de fichiers `biblio/fiches/*.md` ou `biblio/INDEX.md` — données obsolètes
+- **NE PAS** appeler les endpoints Forge biblio manuellement (`curl POST /api/biblio/...`)
+- **NE PAS** considérer le sync comme instantané — c'est asynchrone, vérifier avec status
 
 ---
 
@@ -1067,6 +1364,6 @@ Les articles sont découpés en sections vectorisées séparément :
 | `/opt/onyx/forge/CLAUDE.md` | Règles Forge complètes |
 | `http://10.0.0.44:8050/skills` | Skills déployés |
 | `http://10.0.0.44:8050/vault/{key}` | Secrets |
-| `http://10.0.0.44:8083/api/backup-targets` | Types de backup et criticités |
+| `http://10.0.0.44:8083/api/backup-targets` | Types de backup et niveaux |
 | `http://10.0.0.44:8083/api/backup-registry` | Backups enregistrés |
 | `http://10.0.0.44:8083/api/restore-doc/{skill}` | Guide de restauration |

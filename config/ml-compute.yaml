@@ -84,6 +84,11 @@ serve:
   default_gpu_memory_utilization: 0.7
   http_timeout: 15.0
 
+synth:
+  url: "http://10.0.0.78:8080"
+  redis_url: "redis://10.0.0.44:6379"
+  snapshot_interval: 30
+
 database:
   host: "10.0.0.8"
   port: 5432
