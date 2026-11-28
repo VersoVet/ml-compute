@@ -100,27 +100,6 @@ def _enrich_slot(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _read_caller(task_id: int | None) -> dict[str, Any] | None:
-    """Read caller identity from Redis.
-
-    Args:
-        task_id: llama.cpp task ID.
-
-    Returns:
-        Caller dict or None.
-    """
-    if task_id is None:
-        return None
-    try:
-        r = await _get_redis()
-        data = await r.get(f"synth:caller:{task_id}")
-        if data:
-            return json.loads(data)
-    except Exception as e:
-        logger.debug("Redis caller read failed: %s", e)
-    return None
-
-
 async def _read_speed(slot_id: int) -> float | None:
     """Compute speed from stored snapshots.
 
@@ -159,6 +138,33 @@ def _format_eta(seconds: float | None) -> str | None:
     return f"~{h}h{m:02d}"
 
 
+async def _read_all_pending_callers() -> list[dict[str, Any]]:
+    """Read all pending caller keys from Redis.
+
+    Returns:
+        List of caller dicts sorted by started_at descending.
+    """
+    callers: list[dict[str, Any]] = []
+    try:
+        r = await _get_redis()
+        cursor = "0"
+        while True:
+            cursor, keys = await r.scan(cursor=cursor, match="synth:caller:pending:*", count=50)
+            for key in keys:
+                raw = await r.get(key)
+                if raw:
+                    try:
+                        callers.append(json.loads(raw))
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+            if cursor == "0" or cursor == 0:
+                break
+        callers.sort(key=lambda c: c.get("started_at", ""), reverse=True)
+    except Exception as e:
+        logger.debug("Redis pending callers read failed: %s", e)
+    return callers
+
+
 async def get_slots_status() -> dict[str, Any]:
     """Get enriched status of all OnyxSynth slots.
 
@@ -167,6 +173,8 @@ async def get_slots_status() -> dict[str, Any]:
     """
     raw_slots = await fetch_raw_slots()
     enriched = []
+    pending_callers = await _read_all_pending_callers()
+    assigned_callers: set[int] = set()
 
     for raw in raw_slots:
         slot = _enrich_slot(raw)
@@ -180,8 +188,23 @@ async def get_slots_status() -> dict[str, Any]:
                 slot["eta_seconds"] = round(eta)
                 slot["eta_human"] = _format_eta(eta)
 
-        # Caller from Redis
-        slot["caller"] = await _read_caller(slot["id_task"])
+        # Caller: try exact task_id match first, then assign from pending pool
+        caller = None
+        if slot["active"] and slot["id_task"] is not None:
+            try:
+                r = await _get_redis()
+                data = await r.get(f"synth:caller:{slot['id_task']}")
+                if data:
+                    caller = json.loads(data)
+            except Exception:
+                pass
+        if caller is None and slot["active"] and pending_callers:
+            for idx, pc in enumerate(pending_callers):
+                if idx not in assigned_callers:
+                    caller = pc
+                    assigned_callers.add(idx)
+                    break
+        slot["caller"] = caller
 
         enriched.append(slot)
 
