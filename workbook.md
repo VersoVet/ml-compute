@@ -2,6 +2,38 @@
 
 ---
 
+## v0.3.7 — 2026-11-28 — Mise à jour 0.3.6 → 0.3.7
+
+**Commit**: `7738130` | **Cible**: 10.0.0.44
+
+### Problème
+Mise à jour 0.3.6 → 0.3.7
+
+### Approche
+Voir commits ci-dessous.
+
+### Modifications
+- CLAUDE.md                             | 413 +++++++++++++++++++++++++++++-----
+- CLAUDE.md.backup                      | 413 +++++++++++++++++++++++++++++-----
+- biblio/fiches/2ZJKZNUP.md             | 166 ++++++++++++++
+- biblio/fiches/3HXW5QKZ.md             | 115 ++++++++++
+- biblio/fiches/4UU8AP4D.md             | 101 +++++++++
+- biblio/fiches/55NJZWUS.md             | 114 ++++++++++
+- biblio/fiches/5JBNPING.md             |  90 ++++++++
+- biblio/fiches/5V3XRTA8.md             | 133 +++++++++++
+- biblio/fiches/6IRU9VHV.md             | 124 ++++++++++
+- biblio/fiches/73F8I23J.md             |  98 ++++++++
+
+### Résultats
+Health: OK, Version: OK
+
+### Prochaines étapes
+
+
+*Généré par fallback · 2026-11-28T18:10:47 · deploy*
+
+---
+
 ## v0.3.6 — 2026-11-14 — Mise à jour du composant ml-compute (orchestrateur Ray) de la version 0.3.5 vers
 
 **Commit**: `cd1e141` | **Cible**: 10.0.0.44
